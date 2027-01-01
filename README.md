@@ -1,0 +1,1 @@
+# warehouse-rack-locator
