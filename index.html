@@ -113,12 +113,15 @@
 
   <script>
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbw0MQHXYc-dugOSNO-GWb7_JqoPUcXZS3dinJlHxTBovNOFCzorSsxQsMRnZpDCme5dLw/exec';
+    const $ = id => document.getElementById(id);
+
     let allRows = [], currentType = 'ALL', selectedBin = '', compressedBase64 = '', compressedSizeKB = 0;
 
-    function setBanner(msg, isErr=false) {
-      topBanner.textContent = msg;
-      topBanner.style.borderColor = isErr ? '#ef4444' : 'var(--border)';
-      topBanner.style.color = isErr ? '#fca5a5' : '#bae6fd';
+    function setBanner(msg, isErr) {
+      const el = $('topBanner');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? '#ef4444' : 'var(--border)';
+      el.style.color = isErr ? '#fca5a5' : '#bae6fd';
     }
 
     function setType(t, btn) {
@@ -164,40 +167,83 @@
       const res = await compressImageFile(f);
       compressedBase64 = res.dataUrl;
       compressedSizeKB = res.kb;
-      previewImg.src = res.dataUrl;
-      previewImg.style.display = 'block';
-      sizeInfo.textContent = `${Math.round(f.size/1024)} KB → ${res.kb} KB (${res.w}x${res.h})`;
+      $('previewImg').src = res.dataUrl;
+      $('previewImg').style.display = 'block';
+      $('sizeInfo').textContent = `${Math.round(f.size/1024)} KB → ${res.kb} KB (${res.w}x${res.h})`;
     }
 
     function handleSearchOrHighlight() {
-      const raw = scanInput.value.trim().toUpperCase();
+      const raw = $('scanInput').value.trim().toUpperCase();
       if (!raw) return renderAll();
       const m = raw.match(/^([A-N])(\d{2})(\d{2})\d{2}-([A-D])$/);
       const cand = m ? `${m[1]}${m[2]}${m[3]}${m[4]}` : raw;
       if (allRows.some(r => String(r.bin_code).toUpperCase() === cand)) {
         selectedBin = cand;
-        selectedBinInput.value = cand;
+        $('selectedBinInput').value = cand;
       }
       renderAll();
     }
 
+    function fetchJsonp(url, timeoutMs = 15000) {
+      return new Promise((resolve, reject) => {
+        const cbName = '__gas_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+        const script = document.createElement('script');
+        const sep = url.indexOf('?') >= 0 ? '&' : '?';
+        const timer = setTimeout(() => {
+          cleanup();
+          reject(new Error('JSONP timeout'));
+        }, timeoutMs);
+
+        function cleanup() {
+          clearTimeout(timer);
+          try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+          if (script.parentNode) script.parentNode.removeChild(script);
+        }
+
+        window[cbName] = (payload) => {
+          cleanup();
+          resolve(payload);
+        };
+
+        script.onerror = () => {
+          cleanup();
+          reject(new Error('JSONP script load error'));
+        };
+
+        script.src = `${url}${sep}callback=${encodeURIComponent(cbName)}&_t=${Date.now()}`;
+        document.body.appendChild(script);
+      });
+    }
+
+    function applyLoadedJson(json) {
+      if (!json || !json.ok || !Array.isArray(json.data)) {
+        throw new Error((json && json.error) || 'Respons bukan JSON valid');
+      }
+      allRows = json.data;
+      setBanner(`Terhubung ke GAS: ${allRows.length} bin dimuat dari sheet.`, false);
+      renderAll();
+    }
+
     async function loadData() {
-      setBanner('Menghubungkan ke GAS...');
+      setBanner('Menghubungkan ke GAS...', false);
       try {
-        const res = await fetch(GAS_URL, { cache: 'no-store' });
-        const text = await res.text();
-        const json = JSON.parse(text);
-        if (!json.ok || !Array.isArray(json.data)) throw new Error(json.error || 'Respons bukan JSON valid');
-        allRows = json.data;
-        setBanner(`Terhubung ke GAS: ${allRows.length} bin dimuat dari sheet.`);
-        renderAll();
-      } catch (e) {
-        setBanner(`Gagal memuat dari GAS (${e.message}). Menampilkan data fallback agar UI tetap terlihat.`, true);
-        allRows = [
-          { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
-          { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
-        ];
-        renderAll();
+        const res = await fetch(`${GAS_URL}?_t=${Date.now()}`, { cache: 'no-store' });
+        const json = await res.json();
+        applyLoadedJson(json);
+        return;
+      } catch (fetchErr) {
+        try {
+          const jsonpData = await fetchJsonp(GAS_URL);
+          applyLoadedJson(jsonpData);
+          return;
+        } catch (jsonpErr) {
+          setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Anyone.`, true);
+          allRows = [
+            { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
+            { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
+          ];
+          renderAll();
+        }
       }
     }
 
@@ -212,12 +258,12 @@
         byRack[rk].used += Number(r.used)||0;
         byRack[rk].cap += Number(r.capacity)||50;
       });
-      kpiTotal.textContent = rows.length;
-      kpiFree.textContent = free;
-      kpiPartial.textContent = partial;
-      kpiFull.textContent = full + over;
+      $('kpiTotal').textContent = rows.length;
+      $('kpiFree').textContent = free;
+      $('kpiPartial').textContent = partial;
+      $('kpiFull').textContent = full + over;
 
-      const ctx = donutChart.getContext('2d');
+      const ctx = $('donutChart').getContext('2d');
       ctx.clearRect(0,0,110,110);
       const parts = [[free,'#10b981','Kosong'],[partial,'#eab308','Terisi'],[full,'#ef4444','Penuh'],[over,'#a855f7','Over']];
       const tot = Math.max(1, rows.length);
@@ -227,17 +273,17 @@
         ctx.fillStyle = col; ctx.fill(); a += (v/tot)*Math.PI*2;
       });
       ctx.beginPath(); ctx.arc(55,55,27,0,Math.PI*2); ctx.fillStyle='#0c1f30'; ctx.fill();
-      donutCaption.innerHTML = parts.map(([v,,n]) => `${n}: <b>${v}</b> (${Math.round((v/tot)*100)}%)`).join('<br>');
+      $('donutCaption').innerHTML = parts.map(([v,,n]) => `${n}: <b>${v}</b> (${Math.round((v/tot)*100)}%)`).join('<br>');
 
-      rackBars.innerHTML = Object.keys(byRack).sort().map(rk => {
+      $('rackBars').innerHTML = Object.keys(byRack).sort().map(rk => {
         const pct = byRack[rk].cap ? Math.round((byRack[rk].used/byRack[rk].cap)*100) : 0;
         return `<div class="bar-row"><div class="bar-head"><span>Rak ${rk}</span><span>${pct}%</span></div><div class="track"><div class="fill" style="width:${Math.min(100,pct)}%"></div></div></div>`;
       }).join('');
     }
 
     function renderAll() {
-      const rk = rackFilter.value;
-      const q = scanInput.value.trim().toUpperCase();
+      const rk = $('rackFilter').value;
+      const q = $('scanInput').value.trim().toUpperCase();
       const rows = allRows.filter(r => {
         if (currentType!=='ALL' && r.type!==currentType) return false;
         if (rk && r.rack!==rk) return false;
@@ -258,7 +304,7 @@
         byBay[k].lvls[lvl].slots.push(Object.assign({}, r, { slot }));
       });
 
-      grid.innerHTML = Object.values(byBay).sort((a,b)=>a.k.localeCompare(b.k)).map(b => {
+      $('grid').innerHTML = Object.values(byBay).sort((a,b)=>a.k.localeCompare(b.k)).map(b => {
         const lvls = Object.keys(b.lvls).sort((x,y)=>Number(y)-Number(x)).map(lk => {
           const lv = b.lvls[lk];
           const seats = ['A','B','C','D'].map(sl => {
@@ -267,7 +313,7 @@
             const used = Number(s.used)||0, cap = Number(s.capacity)||50;
             const pct = cap ? Math.round((used/cap)*100) : 0;
             const sel = selectedBin===s.bin_code ? 'selected' : '';
-            return `<button type="button" class="seat ${getState(s)} ${sel}" onclick="selectedBin='${s.bin_code}';selectedBinInput.value='${s.bin_code}';renderAll();">
+            return `<button type="button" class="seat ${getState(s)} ${sel}" onclick="selectedBin='${s.bin_code}';$('selectedBinInput').value='${s.bin_code}';renderAll();">
               <span class="seat-code">${s.bin_code}</span>
               <span class="seat-pct">${pct}%</span>
               <span class="seat-sub">${used}/${cap}</span>
@@ -281,32 +327,30 @@
     }
 
     async function submitLocate() {
-      const binCode = selectedBinInput.value.trim().toUpperCase();
+      const binCode = $('selectedBinInput').value.trim().toUpperCase();
       if (!binCode) return alert('Pilih bin terlebih dahulu.');
-      statusMsg.textContent = 'Mengirim data & PDF...';
+      $('statusMsg').textContent = 'Mengirim data & PDF...';
       try {
         const res = await fetch(GAS_URL, {
           method:'POST',
+          mode:'no-cors',
           headers:{'Content-Type':'text/plain;charset=utf-8'},
           body:JSON.stringify({
             bin_code: binCode,
-            part_no: partNo.value.trim(),
-            po_no: poNo.value.trim(),
-            batch_no: batchNo.value.trim(),
-            add_qty: Number(qtyInput.value||0),
-            note: noteInput.value.trim(),
+            part_no: $('partNo').value.trim(),
+            po_no: $('poNo').value.trim(),
+            batch_no: $('batchNo').value.trim(),
+            add_qty: Number($('qtyInput').value||0),
+            note: $('noteInput').value.trim(),
             mime_type: 'image/jpeg',
             img_size_kb: compressedSizeKB,
             image_base64: compressedBase64
           })
         });
-        const out = await res.json();
-        statusMsg.textContent = out.ok
-          ? `Status: ${out.status_lokalisasi}\nID: ${out.doc_id}\nLokasi: ${out.rack_path}\nPDF: ${out.pdf_url}`
-          : `Gagal: ${out.error}`;
-        if (out.ok) await loadData();
+        $('statusMsg').textContent = `Terkirim ke ${binCode}. Menunggu sinkronisasi sheet...`;
+        setTimeout(loadData, 2000);
       } catch (e) {
-        statusMsg.textContent = 'Error: ' + e.message;
+        $('statusMsg').textContent = 'Error: ' + e.message;
       }
     }
 
