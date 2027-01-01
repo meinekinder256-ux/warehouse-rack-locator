@@ -15,10 +15,12 @@
     .header, .card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:12px 14px; }
     .header { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-bottom:10px; }
     .banner { font-size:12px; padding:8px 12px; border-radius:10px; background:#0b2236; border:1px solid var(--border); margin-bottom:12px; color:#bae6fd; white-space:pre-line; }
-    .tabs { display:flex; gap:8px; flex-wrap:wrap; }
+    .tabs { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     button, input, select { background:var(--panel2); color:var(--text); border:1px solid var(--border); padding:8px 11px; border-radius:8px; font-size:13px; }
     button { cursor:pointer; }
     button.active { background:#0e5a8a; border-color:var(--selected); font-weight:700; }
+    button.pdf-active { background:#1d4ed8; border-color:#60a5fa; font-weight:700; }
+    button.btn-export { background:#581c87; border-color:#c084fc; font-weight:600; }
     .analytics { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-bottom:14px; }
     .kpi-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
     .kpi { background:var(--panel2); border-radius:10px; padding:10px; border:1px solid #1a3a54; }
@@ -64,6 +66,7 @@
       <button class="active" onclick="setType('ALL',this)">Semua</button>
       <button onclick="setType('NON_PROJECT',this)">Non-Project (C–E)</button>
       <button onclick="setType('PROJECT',this)">Project (F–N)</button>
+      <button id="btnPdfOnly" onclick="togglePdfOnly()">Hanya Ada PDF</button>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <select id="rackFilter" onchange="renderAll()">
@@ -72,6 +75,7 @@
         <option>I</option><option>J</option><option>K</option><option>L</option><option>M</option><option>N</option>
       </select>
       <input id="scanInput" placeholder="Cari PN / PO / Batch / Bin" oninput="handleSearchOrHighlight()" />
+      <button class="btn-export" onclick="exportOverCsv()">Export Over CSV</button>
       <button onclick="loadData()">Refresh</button>
     </div>
   </div>
@@ -126,7 +130,7 @@
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbwq6BTmxcAZ3WtHgbj26wr9599m-1Hgpl7EIDiLjCfl7WZdxlPpni6HbPrUA0ul0XUdGQ/exec';
     const $ = id => document.getElementById(id);
 
-    let allRows = [], currentType = 'ALL', selectedBin = '', compressedBase64 = '', compressedSizeKB = 0;
+    let allRows = [], currentType = 'ALL', onlyPdf = false, selectedBin = '', compressedBase64 = '', compressedSizeKB = 0;
 
     function setBanner(msg, isErr) {
       const el = $('topBanner');
@@ -137,8 +141,16 @@
 
     function setType(t, btn) {
       currentType = t;
-      document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tabs button').forEach(b => {
+        if (b.id !== 'btnPdfOnly') b.classList.remove('active');
+      });
       btn.classList.add('active');
+      renderAll();
+    }
+
+    function togglePdfOnly() {
+      onlyPdf = !onlyPdf;
+      $('btnPdfOnly').classList.toggle('pdf-active', onlyPdf);
       renderAll();
     }
 
@@ -148,6 +160,47 @@
       if (used === cap && cap > 0) return 'full';
       if (used > 0) return 'partial';
       return 'free';
+    }
+
+    function csvCell(v) {
+      const s = String(v == null ? '' : v).replace(/"/g, '""');
+      return `"${s}"`;
+    }
+
+    function exportOverCsv() {
+      const rk = $('rackFilter').value;
+      const q = $('scanInput').value.trim().toUpperCase();
+      const overRows = allRows.filter(r => {
+        if (getState(r) !== 'over') return false;
+        if (currentType !== 'ALL' && r.type !== currentType) return false;
+        if (rk && r.rack !== rk) return false;
+        if (onlyPdf && !r.last_pdf_url) return false;
+        if (q && !(`${r.bin_code||''} ${r.last_part_no||''} ${r.last_batch_lot||''} ${r.last_desc||''} ${r.ac_reg||''}`).toUpperCase().includes(q)) return false;
+        return true;
+      });
+      if (!overRows.length) {
+        alert('Tidak ada bin Over pada filter saat ini.');
+        return;
+      }
+      const headers = ['bin_code','type','rack','bay','level','slot','ac_reg','used','capacity','excess','pct','last_part_no','last_batch_lot','last_pdf_url'];
+      const lines = [headers.join(',')];
+      overRows.forEach(r => {
+        const used = Number(r.used) || 0, cap = Number(r.capacity) || 50;
+        const pct = cap ? Math.round((used / cap) * 100) : 0;
+        lines.push([
+          r.bin_code, r.type, r.rack, r.bay, r.level, r.slot, r.ac_reg,
+          used, cap, (used - cap), pct, r.last_part_no, r.last_batch_lot, r.last_pdf_url
+        ].map(csvCell).join(','));
+      });
+      const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `bin_over_${new Date().toISOString().slice(0,10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
     }
 
     function selectBin(code, fillForm = true) {
@@ -319,6 +372,7 @@
       const rows = allRows.filter(r => {
         if (currentType!=='ALL' && r.type!==currentType) return false;
         if (rk && r.rack!==rk) return false;
+        if (onlyPdf && !r.last_pdf_url) return false;
         if (q && !(`${r.bin_code||''} ${r.last_part_no||''} ${r.last_batch_lot||''} ${r.last_desc||''} ${r.ac_reg||''}`).toUpperCase().includes(q)) return false;
         return true;
       });
