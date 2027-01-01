@@ -1,0 +1,15 @@
+{
+  "name": "SKY STORE GAH4 — Warehouse Rack Locator",
+  "short_name": "SKY STORE GAH4",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#06111c",
+  "theme_color": "#0c1f30",
+  "icons": [
+    {
+      "src": "icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}
