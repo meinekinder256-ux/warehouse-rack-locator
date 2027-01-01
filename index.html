@@ -112,7 +112,7 @@
   </div>
 
   <script>
-    const GAS_URL = 'https://script.google.com/macros/s/AKfycbw0MQHXYc-dugOSNO-GWb7_JqoPUcXZS3dinJlHxTBovNOFCzorSsxQsMRnZpDCme5dLw/exec';
+    const GAS_URL = 'https://script.google.com/macros/s/AKfycbwq6BTmxcAZ3WtHgbj26wr9599m-1Hgpl7EIDiLjCfl7WZdxlPpni6HbPrUA0ul0XUdGQ/exec';
     const $ = id => document.getElementById(id);
 
     let allRows = [], currentType = 'ALL', selectedBin = '', compressedBase64 = '', compressedSizeKB = 0;
@@ -237,7 +237,7 @@
           applyLoadedJson(jsonpData);
           return;
         } catch (jsonpErr) {
-          setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Anyone.`, true);
+          setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Siapa saja.`, true);
           allRows = [
             { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
             { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
@@ -331,7 +331,7 @@
       if (!binCode) return alert('Pilih bin terlebih dahulu.');
       $('statusMsg').textContent = 'Mengirim data & PDF...';
       try {
-        const res = await fetch(GAS_URL, {
+        await fetch(GAS_URL, {
           method:'POST',
           mode:'no-cors',
           headers:{'Content-Type':'text/plain;charset=utf-8'},
