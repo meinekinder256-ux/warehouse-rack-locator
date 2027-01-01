@@ -28,7 +28,7 @@
     .bar-head { display:flex; justify-content:space-between; font-size:12px; margin-bottom:3px; }
     .track { height:8px; background:#071522; border-radius:99px; overflow:hidden; }
     .fill { height:100%; background:linear-gradient(90deg,var(--free),var(--partial),var(--full)); }
-    .workspace { display:grid; grid-template-columns:1fr 340px; gap:14px; align-items:start; }
+    .workspace { display:grid; grid-template-columns:1fr 350px; gap:14px; align-items:start; }
     @media (max-width:980px) { .workspace { grid-template-columns:1fr; } }
     .bays { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:14px; }
     .screen { text-align:center; padding:6px 10px; border-radius:8px; margin-bottom:10px; background:rgba(56,189,248,.12); border-bottom:3px solid var(--selected); }
@@ -46,6 +46,9 @@
     .seat-sub { font-size:9px; opacity:.95; }
     .pdf-link { font-size:9px; padding:1px 6px; border-radius:5px; background:#0f172a; color:#7dd3fc; text-decoration:none; border:1px solid #38bdf8; }
     .locator { position:sticky; top:12px; }
+    .detail-box { background:#071522; border:1px solid var(--border); border-radius:10px; padding:8px 10px; font-size:12px; margin-bottom:10px; line-height:1.45; }
+    .detail-box div { display:flex; justify-content:space-between; gap:8px; }
+    .detail-box span { color:var(--muted); }
     .field { margin-bottom:8px; }
     .field label { display:block; font-size:11px; color:var(--muted); margin-bottom:3px; }
     .field input { width:100%; }
@@ -95,7 +98,15 @@
     <div id="grid" class="bays"></div>
     <div class="card locator">
       <h3 style="margin:0 0 8px;">Lokalisasi Foto → PDF</h3>
-      <div class="field"><label>Bin Terpilih</label><input id="selectedBinInput" oninput="selectedBin=this.value.trim().toUpperCase();renderAll();" /></div>
+      <div id="binDetail" class="detail-box">
+        <div><span>Bin</span><strong id="detBin">-</strong></div>
+        <div><span>Stok / Kap</span><strong id="detStock">-</strong></div>
+        <div><span>Part No</span><strong id="detPart">-</strong></div>
+        <div><span>Batch</span><strong id="detBatch">-</strong></div>
+        <div><span>Status</span><strong id="detStatus">-</strong></div>
+        <div><span>PDF Terakhir</span><strong id="detPdf">-</strong></div>
+      </div>
+      <div class="field"><label>Bin Terpilih</label><input id="selectedBinInput" oninput="selectedBin=this.value.trim().toUpperCase();syncDetail();renderAll();" /></div>
       <div class="field"><label>Foto Label (Kompres Otomatis)</label><input id="photoInput" type="file" accept="image/*" capture="environment" onchange="handlePhotoChange(this)" /></div>
       <div class="preview-box">
         <img id="previewImg" alt="Preview" />
@@ -139,6 +150,40 @@
       return 'free';
     }
 
+    function selectBin(code, fillForm = true) {
+      selectedBin = String(code || '').trim().toUpperCase();
+      $('selectedBinInput').value = selectedBin;
+      const row = allRows.find(r => String(r.bin_code).toUpperCase() === selectedBin);
+      if (fillForm && row) {
+        if (row.last_part_no && !$('partNo').value) $('partNo').value = row.last_part_no;
+        if (row.last_batch_lot && !$('batchNo').value) $('batchNo').value = row.last_batch_lot;
+      }
+      syncDetail();
+      renderAll();
+    }
+
+    function syncDetail() {
+      const row = allRows.find(r => String(r.bin_code).toUpperCase() === selectedBin);
+      $('detBin').textContent = selectedBin || '-';
+      if (!row) {
+        $('detStock').textContent = '-';
+        $('detPart').textContent = '-';
+        $('detBatch').textContent = '-';
+        $('detStatus').textContent = '-';
+        $('detPdf').innerHTML = '-';
+        return;
+      }
+      const used = Number(row.used) || 0, cap = Number(row.capacity) || 50;
+      const pct = cap ? Math.round((used / cap) * 100) : 0;
+      $('detStock').textContent = `${used}/${cap} (${pct}%)`;
+      $('detPart').textContent = row.last_part_no || '-';
+      $('detBatch').textContent = row.last_batch_lot || '-';
+      $('detStatus').textContent = row.status_lokalisasi || getState(row).toUpperCase();
+      $('detPdf').innerHTML = row.last_pdf_url
+        ? `<a class="pdf-link" href="${row.last_pdf_url}" target="_blank">Buka PDF</a>`
+        : '-';
+    }
+
     function compressImageFile(file, maxW = 1280, q = 0.75) {
       return new Promise((resolve, reject) => {
         const rd = new FileReader();
@@ -178,8 +223,8 @@
       const m = raw.match(/^([A-N])(\d{2})(\d{2})\d{2}-([A-D])$/);
       const cand = m ? `${m[1]}${m[2]}${m[3]}${m[4]}` : raw;
       if (allRows.some(r => String(r.bin_code).toUpperCase() === cand)) {
-        selectedBin = cand;
-        $('selectedBinInput').value = cand;
+        selectBin(cand, false);
+        return;
       }
       renderAll();
     }
@@ -189,27 +234,14 @@
         const cbName = '__gas_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
         const script = document.createElement('script');
         const sep = url.indexOf('?') >= 0 ? '&' : '?';
-        const timer = setTimeout(() => {
-          cleanup();
-          reject(new Error('JSONP timeout'));
-        }, timeoutMs);
-
+        const timer = setTimeout(() => { cleanup(); reject(new Error('JSONP timeout')); }, timeoutMs);
         function cleanup() {
           clearTimeout(timer);
           try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
           if (script.parentNode) script.parentNode.removeChild(script);
         }
-
-        window[cbName] = (payload) => {
-          cleanup();
-          resolve(payload);
-        };
-
-        script.onerror = () => {
-          cleanup();
-          reject(new Error('JSONP script load error'));
-        };
-
+        window[cbName] = payload => { cleanup(); resolve(payload); };
+        script.onerror = () => { cleanup(); reject(new Error('JSONP script load error')); };
         script.src = `${url}${sep}callback=${encodeURIComponent(cbName)}&_t=${Date.now()}`;
         document.body.appendChild(script);
       });
@@ -221,6 +253,7 @@
       }
       allRows = json.data;
       setBanner(`Terhubung ke GAS: ${allRows.length} bin dimuat dari sheet.`, false);
+      syncDetail();
       renderAll();
     }
 
@@ -230,18 +263,17 @@
         const res = await fetch(`${GAS_URL}?_t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();
         applyLoadedJson(json);
-        return;
       } catch (fetchErr) {
         try {
           const jsonpData = await fetchJsonp(GAS_URL);
           applyLoadedJson(jsonpData);
-          return;
         } catch (jsonpErr) {
           setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Siapa saja.`, true);
           allRows = [
             { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
             { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
           ];
+          syncDetail();
           renderAll();
         }
       }
@@ -313,7 +345,7 @@
             const used = Number(s.used)||0, cap = Number(s.capacity)||50;
             const pct = cap ? Math.round((used/cap)*100) : 0;
             const sel = selectedBin===s.bin_code ? 'selected' : '';
-            return `<button type="button" class="seat ${getState(s)} ${sel}" onclick="selectedBin='${s.bin_code}';$('selectedBinInput').value='${s.bin_code}';renderAll();">
+            return `<button type="button" class="seat ${getState(s)} ${sel}" onclick="selectBin('${s.bin_code}', true)">
               <span class="seat-code">${s.bin_code}</span>
               <span class="seat-pct">${pct}%</span>
               <span class="seat-sub">${used}/${cap}</span>
