@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cinema Rack Occupancy & PDF Locator</title>
+  <title>SKY STORE GAH4 — Warehouse Rack Locator</title>
+  <link rel="manifest" href="manifest.json?v=2" />
+  <link rel="icon" type="image/jpeg" href="icon.jpg?v=2" />
+  <link rel="apple-touch-icon" href="icon.jpg?v=2" />
+  <meta name="theme-color" content="#0c1f30" />
   <style>
     :root {
       --bg:#06111c; --panel:#0c1f30; --panel2:#112940; --border:#1e4361;
@@ -14,6 +18,11 @@
     body { margin:0; background:var(--bg); color:var(--text); padding:14px; }
     .header, .card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:12px 14px; }
     .header { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-bottom:10px; }
+    .brand { display:flex; align-items:center; gap:10px; margin-right:6px; }
+    .brand img { width:40px; height:40px; border-radius:10px; object-fit:cover; border:1px solid var(--selected); display:block; }
+    .brand-text { display:flex; flex-direction:column; line-height:1.15; }
+    .brand-text strong { font-size:13px; letter-spacing:.4px; }
+    .brand-text small { font-size:10px; color:var(--muted); }
     .banner { font-size:12px; padding:8px 12px; border-radius:10px; background:#0b2236; border:1px solid var(--border); margin-bottom:12px; color:#bae6fd; white-space:pre-line; }
     .tabs { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     button, input, select { background:var(--panel2); color:var(--text); border:1px solid var(--border); padding:8px 11px; border-radius:8px; font-size:13px; }
@@ -63,6 +72,13 @@
 <body>
   <div class="header">
     <div class="tabs">
+      <div class="brand">
+        <img src="icon.jpg?v=2" alt="SKY STORE GAH4" onerror="this.style.borderColor='#ef4444';this.title='Gagal memuat icon.jpg';" />
+        <div class="brand-text">
+          <strong>SKY STORE GAH4</strong>
+          <small>Rack Locator</small>
+        </div>
+      </div>
       <button class="active" onclick="setType('ALL',this)">Semua</button>
       <button onclick="setType('NON_PROJECT',this)">Non-Project (C–E)</button>
       <button onclick="setType('PROJECT',this)">Project (F–N)</button>
