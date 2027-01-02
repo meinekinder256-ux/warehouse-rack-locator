@@ -30,6 +30,7 @@
     button.active { background:#0e5a8a; border-color:var(--selected); font-weight:700; }
     button.pdf-active { background:#1d4ed8; border-color:#60a5fa; font-weight:700; }
     button.btn-export { background:#581c87; border-color:#c084fc; font-weight:600; }
+    button.btn-scan { background:#0f766e; border-color:#2dd4bf; font-weight:600; }
     .analytics { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; margin-bottom:14px; }
     .kpi-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
     .kpi { background:var(--panel2); border-radius:10px; padding:10px; border:1px solid #1a3a54; }
@@ -63,10 +64,24 @@
     .field { margin-bottom:8px; }
     .field label { display:block; font-size:11px; color:var(--muted); margin-bottom:3px; }
     .field input { width:100%; }
+    .scan-controls { display:flex; gap:6px; margin-bottom:8px; flex-wrap:wrap; }
+    .scan-box { display:none; margin-bottom:10px; border:1px solid var(--selected); border-radius:10px; overflow:hidden; background:#071522; }
+    .scan-box video { width:100%; max-height:220px; display:block; object-fit:cover; }
     .preview-box { border:1px dashed var(--border); border-radius:10px; padding:8px; text-align:center; background:#071522; margin-bottom:8px; }
     .preview-box img { max-width:100%; max-height:160px; border-radius:8px; display:none; margin:0 auto 6px; }
     .btn-primary { width:100%; background:#059669; border-color:#34d399; font-weight:700; padding:10px; }
     .status-msg { font-size:12px; margin-top:8px; color:var(--muted); white-space:pre-line; }
+    .toast-box {
+      position:fixed; right:16px; bottom:16px; z-index:9999;
+      display:flex; flex-direction:column; gap:8px; max-width:300px;
+    }
+    .toast {
+      background:#0c1f30; border:1px solid #38bdf8; color:#eaf4fb;
+      padding:10px 12px; border-radius:10px; font-size:12px;
+      box-shadow:0 6px 18px rgba(0,0,0,.45);
+    }
+    .toast.ok { border-color:#10b981; color:#a7f3d0; }
+    .toast.err { border-color:#ef4444; color:#fca5a5; }
   </style>
 </head>
 <body>
@@ -92,7 +107,7 @@
       </select>
       <input id="scanInput" placeholder="Cari PN / PO / Batch / Bin" oninput="handleSearchOrHighlight()" />
       <button class="btn-export" onclick="exportOverCsv()">Export Over CSV</button>
-      <button onclick="loadData()">Refresh</button>
+      <button onclick="loadData(false)">Refresh</button>
     </div>
   </div>
 
@@ -126,8 +141,17 @@
         <div><span>Status</span><strong id="detStatus">-</strong></div>
         <div><span>PDF Terakhir</span><strong id="detPdf">-</strong></div>
       </div>
+
+      <div class="scan-controls">
+        <button type="button" id="btnScanToggle" class="btn-scan" onclick="toggleBarcodeScanner()">Scan Barcode / QR</button>
+        <button type="button" onclick="stopBarcodeScanner()">Tutup Kamera</button>
+      </div>
+      <div id="scannerBox" class="scan-box">
+        <video id="scanVideo" playsinline muted></video>
+      </div>
+
       <div class="field"><label>Bin Terpilih</label><input id="selectedBinInput" oninput="selectedBin=this.value.trim().toUpperCase();syncDetail();renderAll();" /></div>
-      <div class="field"><label>Foto Label (Kompres Otomatis)</label><input id="photoInput" type="file" accept="image/*" capture="environment" onchange="handlePhotoChange(this)" /></div>
+      <div class="field"><label>Foto Label (Kompres + Auto-Scan Barcode)</label><input id="photoInput" type="file" accept="image/*" capture="environment" onchange="handlePhotoChange(this)" /></div>
       <div class="preview-box">
         <img id="previewImg" alt="Preview" />
         <small id="sizeInfo" style="color:var(--muted);">Belum ada foto</small>
@@ -142,17 +166,151 @@
     </div>
   </div>
 
+  <div id="toastBox" class="toast-box"></div>
+
+  <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
   <script>
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbwq6BTmxcAZ3WtHgbj26wr9599m-1Hgpl7EIDiLjCfl7WZdxlPpni6HbPrUA0ul0XUdGQ/exec';
+    const CACHE_KEY = 'skystore_gah4_rack_cache_v1';
     const $ = id => document.getElementById(id);
 
     let allRows = [], currentType = 'ALL', onlyPdf = false, selectedBin = '', compressedBase64 = '', compressedSizeKB = 0;
+    const uploadQueue = [];
+    let isProcessingQueue = false;
+    let codeReader = null;
+    let isScanning = false;
+    let lastScannedCode = '';
+
+    function showToast(msg, type = 'info', autoHideMs = 3000) {
+      const box = $('toastBox');
+      if (!box) return;
+      const el = document.createElement('div');
+      el.className = `toast ${type}`;
+      el.textContent = msg;
+      box.appendChild(el);
+      if (autoHideMs > 0) {
+        setTimeout(() => el.remove(), autoHideMs);
+      }
+      return el;
+    }
 
     function setBanner(msg, isErr) {
       const el = $('topBanner');
       el.textContent = msg;
       el.style.borderColor = isErr ? '#ef4444' : 'var(--border)';
       el.style.color = isErr ? '#fca5a5' : '#bae6fd';
+    }
+
+    function formatAge(savedAt) {
+      const sec = Math.max(0, Math.floor((Date.now() - savedAt) / 1000));
+      if (sec < 60) return `${sec}d lalu`;
+      const min = Math.floor(sec / 60);
+      if (min < 60) return `${min}m lalu`;
+      return `${Math.floor(min / 60)}j lalu`;
+    }
+
+    function readCache() {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.data) || !parsed.savedAt) return null;
+        return parsed;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function writeCache(rows) {
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ savedAt: Date.now(), data: rows }));
+      } catch (e) {
+        // Abaikan jika kuota localStorage penuh
+      }
+    }
+
+    function applyScannedValue(rawText) {
+      const cleaned = String(rawText || '').trim();
+      if (!cleaned) return;
+      const upper = cleaned.toUpperCase();
+
+      const binMatch = upper.match(/^([A-N])(\d{2})(\d{2})\d{2}-([A-D])$/);
+      const candidateBin = binMatch ? `${binMatch[1]}${binMatch[2]}${binMatch[3]}${binMatch[4]}` : upper;
+
+      if (allRows.some(r => String(r.bin_code).toUpperCase() === candidateBin)) {
+        selectBin(candidateBin, true);
+        showToast(`Bin terdeteksi: ${candidateBin}`, 'ok');
+        return;
+      }
+
+      if (!$('partNo').value) {
+        $('partNo').value = cleaned;
+        showToast(`Part Number diisi: ${cleaned}`, 'ok');
+      } else if (!$('batchNo').value) {
+        $('batchNo').value = cleaned;
+        showToast(`Batch/Lot diisi: ${cleaned}`, 'ok');
+      } else {
+        showToast(`Barcode terbaca: ${cleaned}`, 'info');
+      }
+    }
+
+    async function toggleBarcodeScanner() {
+      if (isScanning) {
+        stopBarcodeScanner();
+        return;
+      }
+      if (!window.ZXing || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        alert('Kamera/scanner tidak didukung di browser ini. Anda tetap bisa pakai scanner fisik atau upload foto.');
+        return;
+      }
+
+      try {
+        codeReader = codeReader || new ZXing.BrowserMultiFormatReader();
+        $('scannerBox').style.display = 'block';
+        $('btnScanToggle').textContent = 'Scanning...';
+        isScanning = true;
+        lastScannedCode = '';
+
+        await codeReader.decodeFromConstraints(
+          { video: { facingMode: { ideal: 'environment' } } },
+          'scanVideo',
+          (result, err) => {
+            if (result) {
+              const text = result.getText();
+              if (text && text !== lastScannedCode) {
+                lastScannedCode = text;
+                applyScannedValue(text);
+                stopBarcodeScanner();
+              }
+            }
+          }
+        );
+      } catch (e) {
+        stopBarcodeScanner();
+        showToast(`Gagal buka kamera: ${e.message}`, 'err', 4500);
+      }
+    }
+
+    function stopBarcodeScanner() {
+      isScanning = false;
+      if (codeReader) {
+        try { codeReader.reset(); } catch (e) {}
+      }
+      $('scannerBox').style.display = 'none';
+      $('btnScanToggle').textContent = 'Scan Barcode / QR';
+    }
+
+    async function decodeBarcodeFromDataUrl(dataUrl) {
+      if (!window.ZXing) return;
+      try {
+        codeReader = codeReader || new ZXing.BrowserMultiFormatReader();
+        const result = await codeReader.decodeFromImageUrl(dataUrl);
+        if (result && result.getText) {
+          applyScannedValue(result.getText());
+        }
+      } catch (e) {
+        // Tidak ada barcode terbaca di foto — abaikan agar alur simpan PDF tetap lancar
+      }
     }
 
     function setType(t, btn) {
@@ -253,19 +411,28 @@
         : '-';
     }
 
-    function compressImageFile(file, maxW = 1280, q = 0.75) {
+    function compressImageFile(file, maxW = 900, q = 0.6) {
       return new Promise((resolve, reject) => {
         const rd = new FileReader();
         rd.onload = e => {
           const img = new Image();
           img.onload = () => {
             let w = img.width, h = img.height;
-            if (w > maxW) { h = Math.round(h * (maxW / w)); w = maxW; }
+            if (w > maxW) {
+              h = Math.round(h * (maxW / w));
+              w = maxW;
+            }
             const c = document.createElement('canvas');
-            c.width = w; c.height = h;
+            c.width = w;
+            c.height = h;
             c.getContext('2d').drawImage(img, 0, 0, w, h);
             const dataUrl = c.toDataURL('image/jpeg', q);
-            resolve({ dataUrl, kb: Math.round(((dataUrl.length * 3) / 4) / 1024), w, h });
+            resolve({
+              dataUrl,
+              kb: Math.round(((dataUrl.length * 3) / 4) / 1024),
+              w,
+              h
+            });
           };
           img.onerror = reject;
           img.src = e.target.result;
@@ -284,6 +451,7 @@
       $('previewImg').src = res.dataUrl;
       $('previewImg').style.display = 'block';
       $('sizeInfo').textContent = `${Math.round(f.size/1024)} KB → ${res.kb} KB (${res.w}x${res.h})`;
+      decodeBarcodeFromDataUrl(res.dataUrl);
     }
 
     function handleSearchOrHighlight() {
@@ -316,34 +484,45 @@
       });
     }
 
-    function applyLoadedJson(json) {
+    function applyLoadedJson(json, isBackground = false) {
       if (!json || !json.ok || !Array.isArray(json.data)) {
         throw new Error((json && json.error) || 'Respons bukan JSON valid');
       }
       allRows = json.data;
-      setBanner(`Terhubung ke GAS: ${allRows.length} bin dimuat dari sheet.`, false);
+      writeCache(allRows);
+      setBanner(`Terhubung ke GAS: ${allRows.length} bin dimuat dari sheet (sinkron baru${isBackground ? ' di latar belakang' : ''}).`, false);
       syncDetail();
       renderAll();
     }
 
-    async function loadData() {
-      setBanner('Menghubungkan ke GAS...', false);
+    async function loadData(isBackground = false) {
+      const cached = readCache();
+      if (!isBackground) {
+        setBanner(cached ? `Menyinkronkan data (menampilkan cache ${formatAge(cached.savedAt)})...` : 'Menghubungkan ke GAS...', false);
+      }
       try {
         const res = await fetch(`${GAS_URL}?_t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();
-        applyLoadedJson(json);
+        applyLoadedJson(json, isBackground);
       } catch (fetchErr) {
         try {
           const jsonpData = await fetchJsonp(GAS_URL);
-          applyLoadedJson(jsonpData);
+          applyLoadedJson(jsonpData, isBackground);
         } catch (jsonpErr) {
-          setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Siapa saja.`, true);
-          allRows = [
-            { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
-            { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
-          ];
-          syncDetail();
-          renderAll();
+          if (cached) {
+            allRows = cached.data;
+            setBanner(`Mode cache (${formatAge(cached.savedAt)}) — gagal sinkron ke GAS (${fetchErr.message}).`, true);
+            syncDetail();
+            renderAll();
+          } else {
+            setBanner(`Gagal memuat dari GAS (${fetchErr.message} / ${jsonpErr.message}). Cek akses Web App: Siapa saja.`, true);
+            allRows = [
+              { bin_code:'C0101', type:'NON_PROJECT', rack:'C', bay:'01', level:'01', slot:'A', category:'STOCK', ac_reg:'Non-Project', used:47, capacity:50, last_pdf_url:'' },
+              { bin_code:'G0104C', type:'PROJECT', rack:'G', bay:'01', level:'04', slot:'C', category:'PROJECT', ac_reg:'PK-GTH', used:1, capacity:20, last_pdf_url:'' }
+            ];
+            syncDetail();
+            renderAll();
+          }
         }
       }
     }
@@ -428,35 +607,94 @@
       }).join('') || '<p style="color:var(--muted)">Tidak ada data sesuai filter.</p>';
     }
 
-    async function submitLocate() {
+    async function processQueue() {
+      if (isProcessingQueue || !uploadQueue.length) return;
+      isProcessingQueue = true;
+
+      while (uploadQueue.length > 0) {
+        const job = uploadQueue.shift();
+        const t = showToast(`Menyimpan PDF ke Bin ${job.bin_code}...`, 'info', 0);
+        try {
+          await fetch(GAS_URL, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(job)
+          });
+          if (t) {
+            t.className = 'toast ok';
+            t.textContent = `Tersimpan ✓ (${job.bin_code})`;
+            setTimeout(() => t.remove(), 3000);
+          }
+        } catch (e) {
+          if (t) {
+            t.className = 'toast err';
+            t.textContent = `Gagal simpan ${job.bin_code}: ${e.message}`;
+            setTimeout(() => t.remove(), 5000);
+          }
+        }
+      }
+
+      isProcessingQueue = false;
+      setTimeout(() => loadData(true), 1500);
+    }
+
+    function submitLocate() {
       const binCode = $('selectedBinInput').value.trim().toUpperCase();
       if (!binCode) return alert('Pilih bin terlebih dahulu.');
-      $('statusMsg').textContent = 'Mengirim data & PDF...';
-      try {
-        await fetch(GAS_URL, {
-          method:'POST',
-          mode:'no-cors',
-          headers:{'Content-Type':'text/plain;charset=utf-8'},
-          body:JSON.stringify({
-            bin_code: binCode,
-            part_no: $('partNo').value.trim(),
-            po_no: $('poNo').value.trim(),
-            batch_no: $('batchNo').value.trim(),
-            add_qty: Number($('qtyInput').value||0),
-            note: $('noteInput').value.trim(),
-            mime_type: 'image/jpeg',
-            img_size_kb: compressedSizeKB,
-            image_base64: compressedBase64
-          })
-        });
-        $('statusMsg').textContent = `Terkirim ke ${binCode}. Menunggu sinkronisasi sheet...`;
-        setTimeout(loadData, 2000);
-      } catch (e) {
-        $('statusMsg').textContent = 'Error: ' + e.message;
+
+      const addQty = Number($('qtyInput').value || 0);
+      const partNo = $('partNo').value.trim();
+      const poNo = $('poNo').value.trim();
+      const batchNo = $('batchNo').value.trim();
+      const note = $('noteInput').value.trim();
+
+      const row = allRows.find(r => String(r.bin_code).toUpperCase() === binCode);
+      if (row) {
+        row.used = (Number(row.used) || 0) + addQty;
+        if (partNo) row.last_part_no = partNo;
+        if (batchNo) row.last_batch_lot = batchNo;
+        writeCache(allRows);
+        syncDetail();
+        renderAll();
+      }
+
+      uploadQueue.push({
+        bin_code: binCode,
+        part_no: partNo,
+        po_no: poNo,
+        batch_no: batchNo,
+        add_qty: addQty,
+        note: note,
+        mime_type: 'image/jpeg',
+        img_size_kb: compressedSizeKB,
+        image_base64: compressedBase64
+      });
+
+      $('photoInput').value = '';
+      $('previewImg').style.display = 'none';
+      $('sizeInfo').textContent = 'Belum ada foto';
+      compressedBase64 = '';
+      compressedSizeKB = 0;
+      $('statusMsg').textContent = `Masuk antrean simpan (${binCode}). Siap lanjut ke rak berikutnya.`;
+
+      processQueue();
+    }
+
+    function initApp() {
+      const cached = readCache();
+      if (cached) {
+        allRows = cached.data;
+        setBanner(`Menampilkan cache ${formatAge(cached.savedAt)} (${allRows.length} bin) — menyinkronkan ke GAS...`, false);
+        syncDetail();
+        renderAll();
+        loadData(true);
+      } else {
+        loadData(false);
       }
     }
 
-    loadData();
+    initApp();
   </script>
 </body>
 </html>
