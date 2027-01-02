@@ -187,6 +187,7 @@
     .scan-box video { width:100%; max-height:260px; display:block; object-fit:cover; }
     .preview-box { border:1px dashed var(--border); border-radius:12px; padding:10px; text-align:center; background:var(--bg); margin-bottom:10px; }
     .preview-box img { max-width:100%; max-height:180px; border-radius:8px; display:none; margin:0 auto 6px; }
+    .ocr-status { font-size:12px; color:#7dd3fc; margin-bottom:8px; min-height:16px; }
     .status-msg { font-size:12px; margin-top:8px; color:var(--muted); white-space:pre-line; }
 
     /* Bottom Navigation */
@@ -330,7 +331,7 @@
           <button type="button" class="btn-secondary" onclick="stopBarcodeScanner()">Tutup</button>
         </div>
         <div id="scannerBox" class="scan-box"><video id="scanVideo" playsinline muted></video></div>
-        <p style="font-size:12px;color:var(--muted);margin:0;">Setelah kode terbaca, aplikasi otomatis mengisi form lalu membuka tab <strong>PDF</strong>.</p>
+        <p style="font-size:12px;color:var(--muted);margin:0;">Setelah kode terbaca, aplikasi otomatis mengisi form lalu membuka tab <strong>PDF</strong>. Untuk kertas Transfer Order, unggah foto di tab <strong>PDF</strong> agar dibaca otomatis dengan <strong>OCR</strong>.</p>
       </div>
     </section>
 
@@ -339,7 +340,7 @@
       <div class="hero">
         <div class="hero-eyebrow">LOKALISASI</div>
         <h1>Foto → PDF</h1>
-        <p>Simpan dokumentasi label ke rak dengan kompresi otomatis.</p>
+        <p>Simpan dokumentasi label ke rak dengan Auto-Scan Barcode & OCR.</p>
       </div>
       <div class="panel-card">
         <div class="detail-box">
@@ -351,7 +352,8 @@
           <div><span>PDF Terakhir</span><strong id="detPdf">-</strong></div>
         </div>
         <div class="field"><label>Bin Terpilih</label><input id="selectedBinInput" oninput="selectedBin=this.value.trim().toUpperCase();syncDetail();renderAll();" /></div>
-        <div class="field"><label>Foto Label (Auto-Scan Resolusi Asli + Kompres 900px)</label><input id="photoInput" type="file" accept="image/*" capture="environment" onchange="handlePhotoChange(this)" /></div>
+        <div class="field"><label>Foto Label / Transfer Order (Auto Barcode + OCR)</label><input id="photoInput" type="file" accept="image/*" capture="environment" onchange="handlePhotoChange(this)" /></div>
+        <div id="ocrStatus" class="ocr-status"></div>
         <div class="preview-box"><img id="previewImg" alt="Preview" /><small id="sizeInfo" style="color:var(--muted);">Belum ada foto</small></div>
         <div class="field"><label>Part Number</label><input id="partNo" /></div>
         <div class="field"><label>PO Number</label><input id="poNo" /></div>
@@ -386,6 +388,7 @@
   <div id="toastBox" class="toast-box"></div>
 
   <script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <script>
     const GAS_URL = 'https://script.google.com/macros/s/AKfycbwq6BTmxcAZ3WtHgbj26wr9599m-1Hgpl7EIDiLjCfl7WZdxlPpni6HbPrUA0ul0XUdGQ/exec';
     const APP_PIN = '2027'; // Samakan dengan CONFIG.APP_PIN di Code.gs
@@ -544,12 +547,71 @@
     }
 
     async function decodeBarcodeFromUrl(imageUrl) {
-      if (!window.ZXing || !imageUrl) return;
+      if (!window.ZXing || !imageUrl) return false;
       try {
         codeReader = codeReader || new ZXing.BrowserMultiFormatReader();
         const result = await codeReader.decodeFromImageUrl(imageUrl);
-        if (result && result.getText) applyScannedValue(result.getText(), false);
+        if (result && result.getText) {
+          applyScannedValue(result.getText(), false);
+          return true;
+        }
       } catch (e) {}
+      return false;
+    }
+
+    function parseTransferOrderOcr(text) {
+      const clean = String(text || '').replace(/\r/g, '\n');
+      let found = [];
+
+      // 1. Material / Part Number (contoh: Material: NAS1612-10:80205)
+      const matMatch = clean.match(/Material\s*[:;]\s*([A-Z0-9._:/-]+)/i);
+      if (matMatch && matMatch[1]) {
+        $('partNo').value = matMatch[1].trim();
+        found.push('PN');
+      }
+
+      // 2. PO / WO Number (contoh: PO/WO No: 460015805 atau Work Order: 806350558)
+      const poMatch = clean.match(/PO\s*\/?\s*WO\s*No\s*[:;]\s*([A-Z0-9-]+)/i) ||
+                      clean.match(/Work\s*Order\s*[:;]\s*([A-Z0-9-]+)/i);
+      if (poMatch && poMatch[1]) {
+        $('poNo').value = poMatch[1].trim();
+        found.push('PO/WO');
+      }
+
+      // 3. Batch / Lot (contoh: Batch: 0003452940 atau Batch No ... 0003452940)
+      const batchMatch = clean.match(/Batch\s*[:;]\s*([A-Z0-9-]+)/i) ||
+                         clean.match(/Batch\s*No[\s\S]{0,40}?(\d{6,})/i);
+      if (batchMatch && batchMatch[1]) {
+        $('batchNo').value = batchMatch[1].trim();
+        found.push('Batch');
+      }
+
+      // 4. Bin dari Srce (contoh: Srce: GH4 001 D0105C)
+      const srceMatch = clean.match(/Srce\s*[:;][^\n]*?\b([A-N]\d{4}[A-D]?)\b/i);
+      if (srceMatch && srceMatch[1]) {
+        const binCand = srceMatch[1].toUpperCase();
+        selectBin(binCand, false, false);
+        found.push(`Bin ${binCand}`);
+      }
+
+      return found;
+    }
+
+    async function runOcrFromUrl(imageUrl) {
+      if (!window.Tesseract || !imageUrl) return;
+      $('ocrStatus').textContent = 'Barcode tidak terbaca. Membaca teks dokumen (OCR)...';
+      try {
+        const { data: { text } } = await Tesseract.recognize(imageUrl, 'eng');
+        const found = parseTransferOrderOcr(text);
+        if (found.length) {
+          $('ocrStatus').textContent = `OCR berhasil mengisi: ${found.join(', ')}`;
+          showToast(`OCR berhasil: ${found.join(', ')}`, 'ok');
+        } else {
+          $('ocrStatus').textContent = 'OCR selesai, tapi pola Material/Batch/PO tidak ditemukan. Silakan isi manual.';
+        }
+      } catch (e) {
+        $('ocrStatus').textContent = 'Gagal menjalankan OCR: ' + e.message;
+      }
     }
 
     function setType(t, btn) {
@@ -653,18 +715,26 @@
 
     async function handlePhotoChange(inp) {
       const f = inp.files[0]; if (!f) return;
+      $('ocrStatus').textContent = 'Memindai barcode dari foto asli...';
 
-      // 1. Auto-scan barcode dari foto asli (resolusi penuh) sebelum dikompres
-      const originalUrl = URL.createObjectURL(f);
-      decodeBarcodeFromUrl(originalUrl).finally(() => {
-        URL.revokeObjectURL(originalUrl);
-      });
-
-      // 2. Kompres foto ke 900px (JPEG 0.6) khusus untuk preview & kirim PDF
+      // 1. Kompres foto ke 900px (JPEG 0.6) khusus untuk preview & kirim PDF
       const res = await compressImageFile(f);
       compressedBase64 = res.dataUrl; compressedSizeKB = res.kb;
       $('previewImg').src = res.dataUrl; $('previewImg').style.display = 'block';
       $('sizeInfo').textContent = `${Math.round(f.size/1024)} KB → ${res.kb} KB (${res.w}x${res.h})`;
+
+      // 2. Coba scan barcode dari foto asli; jika gagal, lanjut OCR Tesseract.js
+      const originalUrl = URL.createObjectURL(f);
+      try {
+        const barcodeOk = await decodeBarcodeFromUrl(originalUrl);
+        if (barcodeOk) {
+          $('ocrStatus').textContent = 'Barcode berhasil dibaca ✓';
+        } else {
+          await runOcrFromUrl(originalUrl);
+        }
+      } finally {
+        URL.revokeObjectURL(originalUrl);
+      }
     }
 
     function handleSearchOrHighlight() {
@@ -878,6 +948,7 @@
       $('photoInput').value = '';
       $('previewImg').style.display = 'none';
       $('sizeInfo').textContent = 'Belum ada foto';
+      $('ocrStatus').textContent = '';
       compressedBase64 = ''; compressedSizeKB = 0;
       $('statusMsg').textContent = `Masuk antrean simpan (${binCode}). Siap lanjut ke rak berikutnya.`;
       processQueue();
